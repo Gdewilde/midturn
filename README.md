@@ -140,4 +140,6 @@ Support for another agent is one file with a small interface. [CONTRIBUTING.md](
 
 ## License
 
+From the maker of [DevPulse](https://devpulse.sh), the Mac menu bar app for developers.
+
 [MIT](LICENSE). `midturn` is an independent project. It is not affiliated with Anthropic or OpenAI.
