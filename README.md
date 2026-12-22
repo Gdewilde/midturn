@@ -27,6 +27,22 @@ Then run:
 midturn
 ```
 
+## Compared with the built-in commands
+
+`claude --resume` and `codex resume` are enough when you know which session you want. Both open in the current folder or
+repo and can widen to all projects (Ctrl-A in Claude Code, `--all` in Codex).
+
+`midturn` is for the moment when you do not know which session needs you:
+
+- It shows how the last turn ended, so a session that was cut off looks different from one that is done.
+- It puts Claude Code and Codex in one list.
+- It shows the context size, and can start a new session with a handoff note in place of a full one.
+
+`claude agents` also shows which sessions need input, but only for the background sessions of Claude Code. `midturn` reads
+the saved files, so it also finds sessions from a terminal that closed last week.
+
+When you press Enter, `midturn` runs the resume command of the agent itself.
+
 ## Status
 
 | | Status | Meaning |
