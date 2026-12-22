@@ -26,6 +26,7 @@ uv run pytest
 | `session.py` | The session model and the status rules |
 | `store.py` | Loads all sessions, with a cache |
 | `search.py` | The full-text index and the ranking |
+| `parallel.py` | Reads many files with several processes |
 | `view.py` | Applies the filters and the search |
 | `listing.py`, `picker.py` | The printed output and the full-screen picker |
 | `launch.py` | Resume, fresh start and the handoff note |

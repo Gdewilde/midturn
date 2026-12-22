@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import math
-import multiprocessing
 import os
 import re
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import NamedTuple
@@ -15,13 +14,12 @@ from typing import NamedTuple
 from midturn.agents import AGENTS
 from midturn.agents.base import SUMMARY, Message
 from midturn.config import CACHE_DIR
+from midturn.parallel import PARALLEL_BYTES, read_files
 from midturn.session import Session
 from midturn.text import one_line
 
 INDEX_FILE = CACHE_DIR / "index.db"
 INDEX_VERSION = 2
-WORKERS = 4
-PARALLEL_BYTES = 200_000_000  # below this, one process is fast enough
 
 _SCHEMA = f"""
 BEGIN IMMEDIATE;
@@ -172,20 +170,12 @@ class Index:
         self._run(jobs, progress)
 
     def _run(self, jobs: list[Job], progress: Progress | None) -> None:
-        total = sum(job.size for job in jobs)
-        if total <= PARALLEL_BYTES:
-            self._store_all(map(read_batch, jobs), total, None)
-            return
-        with multiprocessing.get_context("spawn").Pool(WORKERS) as pool:
-            self._store_all(pool.imap_unordered(read_batch, jobs), total, progress)
-
-    def _store_all(self, batches: Iterable[Batch], total: int, progress: Progress | None) -> None:
-        done = 0
-        for batch in batches:
+        total, done = sum(job.size for job in jobs), 0
+        for batch in read_files(read_batch, jobs, total):
             with self._transaction():
                 self._store(batch)
             done += batch.job.size
-            if progress:
+            if progress and total > PARALLEL_BYTES:
                 progress(100 * done // total)
 
     @contextmanager

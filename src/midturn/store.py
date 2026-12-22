@@ -6,38 +6,66 @@ import json
 import os
 import time
 from dataclasses import asdict
-from typing import Any
+from typing import Any, NamedTuple
 
 from midturn.agents import AGENTS
 from midturn.config import CACHE_DIR
 from midturn.files import write_private
+from midturn.parallel import read_files
 from midturn.session import ContextLevel, Session, Turn
 
 CACHE_FILE = CACHE_DIR / "sessions.json"
 CACHE_VERSION = 2
 
 
+class _File(NamedTuple):
+    agent: str
+    path: str
+    size: int
+    modified_ns: int
+    session: Session | None = None
+    readable: bool = True
+
+    @property
+    def stamp(self) -> list[int]:
+        return [self.size, self.modified_ns]
+
+
 def load_sessions(refresh: bool = False) -> list[Session]:
     """All sessions, newest first."""
     old = {} if refresh else _read_cache()
-    new: dict[str, Any] = {}
-    sessions = []
+    found: dict[str, _File] = {}
+    changed = []
     for agent in AGENTS.values():
-        titles = agent.titles()
         for path in agent.files():
             try:
                 stat = os.stat(path)
-                stamp = [stat.st_size, stat.st_mtime_ns]
-                entry = old.get(path)
-                session = _restore(entry["session"]) if entry and entry["stamp"] == stamp else agent.scan(path)
             except OSError:
-                continue  # the file is gone or cannot be read
-            new[path] = {"stamp": stamp, "session": asdict(session) if session else None}
-            if session:
-                session.title = titles.get(session.id) or session.title
-                session.modified = stat.st_mtime
-                session.updated = session.updated or stat.st_mtime
-                sessions.append(session)
+                continue  # the file is gone
+            file = _File(agent.key, path, stat.st_size, stat.st_mtime_ns)
+            entry = old.get(path)
+            if entry and entry["stamp"] == file.stamp:
+                found[path] = file._replace(session=_restore(entry["session"]))
+            else:
+                changed.append(file)
+    changed.sort(key=lambda file: file.size, reverse=True)
+    for file in read_files(_scan, changed, sum(file.size for file in changed)):
+        found[file.path] = file
+
+    new = {
+        file.path: {"stamp": file.stamp, "session": asdict(file.session) if file.session else None}
+        for file in found.values()
+        if file.readable
+    }
+    titles = {key: agent.titles() for key, agent in AGENTS.items()}
+    sessions = []
+    for file in found.values():
+        if session := file.session:
+            modified = file.modified_ns / 1e9
+            session.title = titles[file.agent].get(session.id) or session.title
+            session.modified = modified
+            session.updated = session.updated or modified
+            sessions.append(session)
     try:
         write_private(CACHE_FILE, json.dumps({"version": CACHE_VERSION, "files": new}))
     except OSError:
@@ -83,6 +111,14 @@ def _matches(session: Session, words: list[str], now: float) -> bool:
     )
     haystack = " ".join(fields).lower()
     return all(word.lower() in haystack for word in words)
+
+
+def _scan(file: _File) -> _File:
+    """Read one session file. This can run in a worker process."""
+    try:
+        return file._replace(session=AGENTS[file.agent].scan(file.path))
+    except OSError:
+        return file._replace(readable=False)  # try again next time
 
 
 def _read_cache() -> dict[str, dict[str, Any]]:
