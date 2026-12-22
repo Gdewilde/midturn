@@ -1,0 +1,23 @@
+name: Wrong status or missing session
+description: A session shows the wrong status, or it is not in the list
+body:
+  - type: markdown
+    attributes:
+      value: Do not paste a transcript. It can contain secrets and private code.
+  - type: dropdown
+    attributes:
+      label: Agent
+      options: [Claude Code, Codex]
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Versions
+      description: The output of `midturn --version`, and the version of the agent
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What midturn shows, and what you expected
+    validations:
+      required: true

@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "midturn"
+dynamic = ["version"]
+description = "Find the Claude Code and Codex sessions that stopped halfway, and resume them."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["claude-code", "codex", "cli", "coding-agents", "sessions", "terminal", "tui"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console :: Curses",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Topic :: Software Development",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Gdewilde/midturn"
+Issues = "https://github.com/Gdewilde/midturn/issues"
+Changelog = "https://github.com/Gdewilde/midturn/blob/main/CHANGELOG.md"
+
+[project.scripts]
+midturn = "midturn.cli:main"
+
+[dependency-groups]
+dev = ["mypy", "pytest", "ruff"]
+
+[tool.hatch.version]
+path = "src/midturn/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "README.md", "CHANGELOG.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["B", "C4", "E", "F", "I", "N", "RUF", "SIM", "UP", "W"]
+ignore = ["RUF001", "RUF002", "SIM105"]  # the interface uses symbols such as ● and ·
+
+[tool.mypy]
+strict = true
+files = ["src", "scripts"]
+python_version = "3.10"
