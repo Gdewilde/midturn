@@ -27,6 +27,9 @@ Then run:
 midturn
 ```
 
+For a shorter command, add `alias mt=midturn` to your shell settings. On some Linux systems, `mt` is already the command
+for tape drives.
+
 ## Compared with the built-in commands
 
 `claude --resume` and `codex resume` are enough when you know which session you want. Both open in the current folder or
