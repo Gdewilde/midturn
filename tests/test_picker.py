@@ -14,7 +14,11 @@ import termios
 import time
 
 import pytest
-from records import codex_command, codex_prompt, codex_reply, completed, started
+from records import claude_prompt, claude_reply, codex_command, codex_prompt, codex_reply, completed, started
+
+from midturn.picker import Picker
+from midturn.session import Session
+from midturn.view import Filters, View
 
 IDS = [f"{number:08d}-aaaa-7aaa-8aaa-aaaaaaaaaaaa" for number in range(60)]
 
@@ -127,3 +131,58 @@ def test_a_small_window_does_not_break(open_picker):
     terminal.wait_for("task")
     terminal.press("\x0e\x0e\x10\x03")
     assert terminal.exit_code() == 0
+
+
+def test_a_simple_terminal(busy, open_picker):
+    busy.env["TERM"] = "vt100"
+    terminal = open_picker()
+    terminal.wait_for("60 shown")
+    terminal.press("\x03")
+    assert terminal.exit_code() == 0
+
+
+def test_a_terminal_without_a_picker(busy, open_picker):
+    busy.env["TERM"] = "no-such-terminal"
+    terminal = open_picker()
+    terminal.wait_for("Use midturn -l")
+    assert terminal.exit_code() == 1
+
+
+def test_unsafe_text(workspace, busy, open_picker):
+    workspace.claude(IDS[0], claude_prompt("nul \x00 title"), claude_reply("ok"), age=0)
+    terminal = open_picker("nul")
+    terminal.wait_for("nul title")
+    terminal.press("\x03")
+    assert terminal.exit_code() == 0
+
+
+class Screen:
+    def getmaxyx(self) -> tuple[int, int]:
+        return 30, 150
+
+
+@pytest.mark.parametrize("position", [0, 1, 17, 18, 500, 1999])
+def test_the_selected_row_is_visible(position):
+    now = time.time()
+    sessions = [Session("claude", str(n), str(n), updated=now - n * 9000) for n in range(2000)]
+    picker = Picker.__new__(Picker)
+    picker.view, picker.screen, picker.position, picker.top = View(sessions, Filters()), Screen(), position, 0
+    headings = 0
+    original = View.heading
+
+    def heading(view: View, session: Session, moment: float) -> str:
+        nonlocal headings
+        headings += 1
+        return original(view, session, moment)
+
+    View.heading = heading
+    try:
+        first = picker._first_visible(now)
+    finally:
+        View.heading = original
+    groups = {original(picker.view, session, now) for session in sessions[first : position + 1]}
+    assert 0 <= first <= position
+    assert position - first + 1 + len(groups) <= picker._list_height()
+    assert headings <= picker._list_height() + 1  # the End key must not read the headings of every row
+    if position < 5:
+        assert first == 0

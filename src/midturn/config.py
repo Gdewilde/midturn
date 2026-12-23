@@ -13,20 +13,27 @@ CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "
 CONFIG_FILE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "midturn.json"
 
 
+class SettingsError(Exception):
+    """The settings file has an error. The message is for the user."""
+
+
 @dataclass
 class Settings:
     open_in_tab: bool = False
     paths: dict[str, str] = field(default_factory=dict)
     raw: dict[str, Any] = field(default_factory=dict)
+    error: str = ""
 
     @classmethod
     def load(cls) -> Settings:
         try:
             raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
             raw = {}
+        except (OSError, ValueError) as error:
+            return cls(error=f"{CONFIG_FILE} cannot be read: {error}")
         if not isinstance(raw, dict):
-            raw = {}
+            return cls(error=f"{CONFIG_FILE} must hold a JSON object.")
         paths = raw.get("paths")
         if not isinstance(paths, dict):
             paths = {}
@@ -37,6 +44,8 @@ class Settings:
         )
 
     def save_open_in_tab(self, value: bool) -> None:
+        if self.error:
+            raise SettingsError(f"The setting is not saved. {self.error}")  # do not replace the user's file
         self.open_in_tab = value
         self.raw["open"] = "tab" if value else "here"
         CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)

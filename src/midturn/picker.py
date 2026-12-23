@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import curses
 import os
+import sqlite3
 import sys
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any, NamedTuple
 
 from midturn import launch
-from midturn.config import Settings
+from midturn.config import Settings, SettingsError
 from midturn.formatting import context_advice, context_cell, context_line, progress_line, short_time
-from midturn.search import Index
+from midturn.search import Index, open_index
 from midturn.session import ContextLevel, Session, Status
 from midturn.text import fit, plural
 from midturn.view import View
@@ -120,7 +122,11 @@ class Picker:
         self.position = max(0, min(len(self.view.rows) - 1, self.position + step))
 
     def _filter(self, **filters: object) -> None:
-        self.view = self.view.changed(**filters)
+        try:
+            self.view = self.view.changed(**filters)
+        except sqlite3.Error as error:
+            self.message = f"The text search does not work: {error}"
+            return
         self.position = self.top = 0
 
     def _launch(self, in_tab: bool, fresh: bool = False) -> None:
@@ -147,6 +153,9 @@ class Picker:
     def _toggle_tab(self) -> None:
         try:
             self.settings.save_open_in_tab(not self.in_tab)
+        except SettingsError as error:
+            self.message = str(error)
+            return
         except OSError as error:
             self.message = f"The setting is not saved: {error}"
             return
@@ -157,10 +166,8 @@ class Picker:
         if self.index is None:
             try:
                 self._show_progress(0)
-                self.index = Index()
-                self.index.update(self._show_progress)
+                self.index = open_index(self._show_progress)
             except Exception as error:  # a broken index must not close the picker
-                self.index = None
                 self.message = f"The text search does not work: {error}"
                 return
         self.view = View(self.view.sessions, self.view.filters, None if self.view.index else self.index)
@@ -174,10 +181,17 @@ class Picker:
     # ------------------------------------------------------------ drawing
 
     def _set_up_terminal(self) -> None:
-        curses.curs_set(0)
-        curses.use_default_colors()
-        for number, color in enumerate(_COLORS, 1):
-            curses.init_pair(number, color, -1)
+        with suppress(curses.error):  # some terminals cannot hide the cursor
+            curses.curs_set(0)
+        self.colors = curses.has_colors()
+        if self.colors:
+            background = -1
+            try:
+                curses.use_default_colors()
+            except curses.error:
+                background = curses.COLOR_BLACK
+            for number, color in enumerate(_COLORS, 1):
+                curses.init_pair(number, color, background)
         self.screen.keypad(True)
         curses.raw()
         try:  # macOS keeps Ctrl-O and Ctrl-Y for the terminal driver, also in raw mode
@@ -189,17 +203,20 @@ class Picker:
         except (OSError, termios.error):
             pass
         self.status_style = {
-            Status.WORKING: curses.color_pair(_GREEN) | curses.A_BOLD,
-            Status.CUT_OFF: curses.color_pair(_RED) | curses.A_BOLD,
-            Status.STOPPED: curses.color_pair(_MAGENTA),
-            Status.ASKS: curses.color_pair(_YELLOW) | curses.A_BOLD,
+            Status.WORKING: self._color(_GREEN) | curses.A_BOLD,
+            Status.CUT_OFF: self._color(_RED) | curses.A_BOLD,
+            Status.STOPPED: self._color(_MAGENTA),
+            Status.ASKS: self._color(_YELLOW) | curses.A_BOLD,
             Status.DONE: curses.A_DIM,
         }
         self.level_style = {
             ContextLevel.NORMAL: curses.A_DIM,
-            ContextLevel.LARGE: curses.color_pair(_YELLOW),
-            ContextLevel.HEAVY: curses.color_pair(_RED) | curses.A_BOLD,
+            ContextLevel.LARGE: self._color(_YELLOW),
+            ContextLevel.HEAVY: self._color(_RED) | curses.A_BOLD,
         }
+
+    def _color(self, number: int) -> int:
+        return curses.color_pair(number) if self.colors else 0
 
     def _put(self, y: int, x: int, text: str, style: int = 0) -> None:
         height, width = self.screen.getmaxyx()
@@ -241,9 +258,7 @@ class Picker:
 
     def _draw_rows(self, width: int, now: float) -> None:
         rows, end = self.view.rows, 1 + self._list_height()
-        self.top = min(self.top, self.position)
-        while self._row_of(self.position, now) >= end:
-            self.top += 1
+        self.top = self._first_visible(now)
         visible = rows[self.top : self.top + end]
         folder_width = min(MAX_FOLDER, max([len(self.settings.short_path(s.cwd)) for s in visible] + [4]))
         y, group = 1, ""
@@ -258,14 +273,20 @@ class Picker:
             self._draw_row(y, width, session, folder_width, number == self.position, now)
             y += 1
 
-    def _row_of(self, position: int, now: float) -> int:
-        """The screen line of a row, below the header and the headings of its groups."""
-        headings, group = 0, ""
-        for session in self.view.rows[self.top : position + 1]:
-            heading = self.view.heading(session, now)
-            headings += heading != group
-            group = heading
-        return 1 + position - self.top + headings
+    def _first_visible(self, now: float) -> int:
+        """The first row to show, so that the selected row and the headings above it fit in the list."""
+        rows, first = self.view.rows, self.position
+        if not rows:
+            return 0
+        group = self.view.heading(rows[first], now)
+        lines = 2  # the row and its heading
+        while first > self.top:
+            heading = self.view.heading(rows[first - 1], now)
+            lines += 1 + (heading != group)
+            if lines > self._list_height():
+                break
+            first, group = first - 1, heading
+        return first
 
     def _draw_row(self, y: int, width: int, session: Session, folder_width: int, selected: bool, now: float) -> None:
         highlight = curses.A_REVERSE if selected else 0
@@ -279,7 +300,7 @@ class Picker:
             (session.agent, 8, curses.A_DIM),
             (short_time(session.updated, now), 11, curses.A_DIM),
             (context_cell(session), 10, self.level_style[session.context_level]),
-            (fit(self.settings.short_path(session.cwd), folder_width), folder_width + 2, curses.color_pair(_CYAN)),
+            (fit(self.settings.short_path(session.cwd), folder_width), folder_width + 2, self._color(_CYAN)),
             (opened + session.label, width, 0 if status is Status.DONE else curses.A_BOLD),
         ):
             self._put(y, x, fit(text, min(column, width - x - 1)), style | highlight)
@@ -298,7 +319,7 @@ class Picker:
         folder = f"{self.settings.short_path(session.cwd)}   {session.branch or '-'}   {session.id}{gone}"
         lines = [
             (session.label, curses.A_BOLD),
-            (folder, curses.color_pair(_CYAN)),
+            (folder, self._color(_CYAN)),
             (f"{status.icon} {status.value} · last message {moment}", self.status_style[status]),
             *self._preview_body(session, status, width),
         ]
@@ -313,7 +334,7 @@ class Picker:
             count = plural(hit.message_count, "message")
             excerpts = self.view.index.excerpts(self.view.filters.query, hit, max(60, width - 20))
             return [
-                (f"{count} with: {', '.join(hit.matched)}{missing}", curses.color_pair(_YELLOW)),
+                (f"{count} with: {', '.join(hit.matched)}{missing}", self._color(_YELLOW)),
                 *((f"{time.strftime('%d %b', time.localtime(m.time))} {m.role}: {m.text}", 0) for m in excerpts),
                 context,
             ]

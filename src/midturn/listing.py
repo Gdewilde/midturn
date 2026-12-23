@@ -18,6 +18,7 @@ from midturn.view import View
 
 INDENT = 41  # the width of the columns before the folder
 MAX_FOLDER = 22
+ID_LENGTH = 13  # Codex IDs start with the time, so 8 characters are not enough
 
 _RESET, _BOLD, _DIM, _CYAN = "\033[0m", "\033[1m", "\033[2m", "\033[36m"
 _STATUS_COLOR = {
@@ -59,13 +60,13 @@ def print_list(view: View, settings: Settings, limit: int, hidden: int) -> None:
             paint(title, "" if status is Status.DONE else _BOLD) + gone,
             sep="  ",
         )
-        for detail in _details(view, session, status, number, room):
+        for detail in _details(view, session, status, room):
             print(" " * INDENT + "  " + paint(fit(detail, room - 2), _DIM))
     if hidden:
         print("\n" + paint(plural(hidden, "automated run") + " hidden (-a shows them).", _DIM))
 
 
-def _details(view: View, session: Session, status: Status, number: int, room: int) -> list[str]:
+def _details(view: View, session: Session, status: Status, room: int) -> list[str]:
     hit = view.hits.get(session.path)
     if hit and view.index:
         excerpts = view.index.excerpts(view.filters.query, hit, max(60, room - 18))
@@ -74,7 +75,7 @@ def _details(view: View, session: Session, status: Status, number: int, room: in
     if status.unfinished:
         lines.append("  ·  ".join(part for part in (session.branch, progress_line(session, status)) if part))
     if session.context_level is ContextLevel.HEAVY:
-        lines.append(context_advice(session, f"midturn -f {number}"))
+        lines.append(context_advice(session, f"midturn -f {session.id[:ID_LENGTH]}"))
     return [line for line in lines if line]
 
 

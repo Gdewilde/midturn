@@ -3,23 +3,27 @@
 from __future__ import annotations
 
 import argparse
+import os
+import sqlite3
 import sys
 
 from midturn import __version__, launch
 from midturn.agents import AGENTS
-from midturn.config import Settings
+from midturn.config import Settings, SettingsError
 from midturn.listing import print_json, print_list, print_stats
-from midturn.search import Index
+from midturn.search import INDEX_FILE, open_index
 from midturn.session import Session
 from midturn.store import load_sessions
 from midturn.view import Filters, View
 
+ID_LENGTH = 8  # a shorter text is a number in the list
+
 EPILOG = """\
 status:
   ● working    the turn is open and the file changed in the last 2 minutes
-  ◐ cut off    the agent stopped in the middle of a turn
+  ◐ cut off    the agent stopped in the middle of a turn, or at an error or a usage limit
   ■ stopped    you interrupted the agent and did not continue
-  ? asks you   the agent ended its turn with a question
+  ? asks you   the agent ended its turn with a question, or waits in a question tool
   ✓ done       the agent ended its turn
 """
 
@@ -47,11 +51,16 @@ def build_parser() -> argparse.ArgumentParser:
     output.add_argument(
         "--stats", action="store_true", help="show how often sessions grew too large in the last 7 days"
     )
-    output.add_argument("--command", type=int, metavar="N", help="print the resume command of number N in the list")
+    output.add_argument("--command", metavar="N", help="print the resume command of number N in the list")
 
     start = parser.add_argument_group("start, without the picker").add_mutually_exclusive_group()
-    start.add_argument("-r", "--resume", type=int, metavar="N", help="resume number N of the list")
-    start.add_argument("-f", "--fresh", type=int, metavar="N", help="new session with a handoff note about number N")
+    start.add_argument("-r", "--resume", metavar="N", help="resume number N of the list")
+    start.add_argument(
+        "-f",
+        "--fresh",
+        metavar="N",
+        help="new session with a handoff note about number N, or about the session with this ID",
+    )
     start.add_argument("--id", help="resume the session with this ID (the start of the ID is enough)")
 
     where = parser.add_argument_group("where to start").add_mutually_exclusive_group()
@@ -70,15 +79,24 @@ def build_parser() -> argparse.ArgumentParser:
 def main(arguments: list[str] | None = None) -> int:
     options = build_parser().parse_args(arguments)
     try:
-        return _run(options)
-    except launch.LaunchError as error:
+        code = _run(options)
+        sys.stdout.flush()
+        return code
+    except (launch.LaunchError, SettingsError) as error:
         return _fail(str(error))
+    except sqlite3.Error as error:
+        return _fail(f"The text search does not work: {error}. The index is {INDEX_FILE}.")
+    except BrokenPipeError:  # for example: midturn --json | head
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
     except KeyboardInterrupt:
         return 130
 
 
 def _run(options: argparse.Namespace) -> int:
     settings = Settings.load()
+    if settings.error and not options.set_open:
+        print(f"midturn uses the default settings. {settings.error}", file=sys.stderr)
     if options.set_open:
         settings.save_open_in_tab(options.set_open == "tab")
         print(f"Saved. Sessions resume in {'a new tab' if settings.open_in_tab else 'this tab'}.")
@@ -93,17 +111,11 @@ def _run(options: argparse.Namespace) -> int:
     if options.stats:
         print_stats(sessions, settings)
         return 0
-    if options.id:
-        found = [session for session in sessions if session.id.startswith(options.id)]
-        if len(found) != 1:
-            return _fail(f"{len(found)} sessions match the ID {options.id}.")
-        launch.resume(found[0], in_tab)
+    if options.id is not None:
+        launch.resume(_with_id(sessions, options.id), in_tab)
         return 0
 
-    index = None
-    if options.search:
-        index = Index()
-        index.update(_print_progress)
+    index = open_index(_print_progress) if options.search else None
     filters = Filters(" ".join(options.words), options.unfinished, options.automated, options.big)
     view = View(sessions, filters, index)
 
@@ -114,14 +126,14 @@ def _run(options: argparse.Namespace) -> int:
     if options.json:
         print_json(view, options.limit)
         return 0
-    if not view.rows:
+    if not view.rows and all(number is None or len(number) < ID_LENGTH for number in numbers):
         return _fail("No sessions match.")
     if options.command is not None:
-        print(launch.resume_line(_numbered(view, options.command)))
+        print(launch.resume_line(_chosen(view, options.command)))
     elif options.resume is not None:
-        launch.resume(_numbered(view, options.resume), in_tab)
+        launch.resume(_chosen(view, options.resume), in_tab)
     elif options.fresh is not None:
-        launch.start_fresh(_numbered(view, options.fresh), in_tab)
+        launch.start_fresh(_chosen(view, options.fresh), in_tab)
     else:
         hidden = 0 if options.automated else len(view.changed(automated=True).rows) - len(view.rows)
         print_list(view, settings, options.limit, hidden)
@@ -129,17 +141,34 @@ def _run(options: argparse.Namespace) -> int:
 
 
 def _pick(view: View, settings: Settings, in_tab: bool) -> int:
-    from midturn.picker import pick  # curses is not needed for the printed output
+    import curses  # not needed for the printed output
 
-    if choice := pick(view, settings, in_tab):
+    from midturn.picker import pick
+
+    try:
+        choice = pick(view, settings, in_tab)
+    except curses.error as error:
+        return _fail(f"The picker does not work in this terminal ({error}). Use midturn -l.")
+    if choice:
         (launch.start_fresh if choice.fresh else launch.resume)(choice.session, in_tab=False)
     return 0
 
 
-def _numbered(view: View, number: int) -> Session:
+def _chosen(view: View, value: str) -> Session:
+    """The session with this number in the list, or with this ID."""
+    if len(value) >= ID_LENGTH:
+        return _with_id(view.sessions, value)
+    number = int(value) if value.isdecimal() else 0
     if not 1 <= number <= len(view.rows):
         raise launch.LaunchError(f"Use a number from 1 to {len(view.rows)}.")
     return view.rows[number - 1]
+
+
+def _with_id(sessions: list[Session], start: str) -> Session:
+    found = [session for session in sessions if session.id.startswith(start)]
+    if len(found) != 1:
+        raise launch.LaunchError(f"{len(found)} sessions match the ID {start}.")
+    return found[0]
 
 
 def _print_progress(percent: int) -> None:

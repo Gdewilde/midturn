@@ -7,10 +7,14 @@ import re
 import time
 
 _PREAMBLE = re.compile(r"^\[[^\]]{30,}\]\s*")
+# Control characters could give commands to the terminal. Half emojis and NUL stop the output, and the
+# direction marks can make a text look different from what it is.
+_UNSAFE = re.compile("[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 def one_line(text: str) -> str:
-    return " ".join(text.split())
+    """Put text on one line, without the characters that are not safe to print."""
+    return " ".join(_UNSAFE.sub("", text).split())
 
 
 def fit(text: str, width: int) -> str:

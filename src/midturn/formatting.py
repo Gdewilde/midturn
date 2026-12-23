@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import time
+from functools import lru_cache
 
 from midturn.agents import AGENTS
-from midturn.session import HEAVY_COMPACTIONS, ContextLevel, Session, Status
+from midturn.session import HEAVY_COMPACTIONS, ContextLevel, Session, Status, Turn
 from midturn.text import one_line, plural
 
 DAY = 86_400
@@ -27,7 +28,7 @@ def short_time(moment: float, now: float) -> str:
 
 def day_group(moment: float, now: float) -> str:
     then, today = time.localtime(moment), time.localtime(now)
-    midnight = time.mktime((today.tm_year, today.tm_mon, today.tm_mday, 0, 0, 0, 0, 0, -1))
+    midnight = _midnight(today.tm_year, today.tm_mon, today.tm_mday)
     if moment >= midnight:
         return "Today"
     if moment >= midnight - DAY:
@@ -37,6 +38,11 @@ def day_group(moment: float, now: float) -> str:
     if (then.tm_year, then.tm_mon) == (today.tm_year, today.tm_mon):
         return "This month"
     return time.strftime("%B %Y", then)
+
+
+@lru_cache(maxsize=2)
+def _midnight(year: int, month: int, day: int) -> float:
+    return time.mktime((year, month, day, 0, 0, 0, 0, 0, -1))  # slow on macOS
 
 
 def tokens(count: int) -> str:
@@ -74,7 +80,7 @@ def context_advice(session: Session, fresh_start: str) -> str:
 
 def progress_line(session: Session, status: Status) -> str:
     """One line about where the session stands."""
-    if status in (Status.CUT_OFF, Status.WORKING):
+    if status in (Status.CUT_OFF, Status.WORKING) and session.turn is not Turn.FAILED:
         if session.last_tool:
             return f"{'was running' if status is Status.CUT_OFF else 'running'} {session.last_tool}"
     elif session.last_reply:

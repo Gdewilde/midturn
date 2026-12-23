@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -135,6 +135,25 @@ class Hit:
 class _Tally:
     terms: set[int] = field(default_factory=set)
     scores: list[tuple[float, int]] = field(default_factory=list)
+
+
+def open_index(progress: Progress | None = None) -> Index:
+    """The index with all new messages. A damaged index file is built again."""
+    try:
+        return _updated_index(progress)
+    except sqlite3.OperationalError:
+        raise  # for example a full disk or a locked file: the index itself is good
+    except sqlite3.DatabaseError:
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            with suppress(FileNotFoundError):
+                os.remove(f"{INDEX_FILE}{suffix}")
+        return _updated_index(progress)
+
+
+def _updated_index(progress: Progress | None) -> Index:
+    index = Index()
+    index.update(progress)
+    return index
 
 
 class Index:

@@ -4,7 +4,9 @@ import pytest
 from conftest import TIME
 from records import (
     aborted,
+    claude_error,
     claude_prompt,
+    claude_question,
     claude_reply,
     claude_tool,
     claude_tool_result,
@@ -18,6 +20,8 @@ from records import (
 
 ID = "00000000-aaaa-7aaa-8aaa-aaaaaaaaaaaa"
 PROMPT = claude_prompt("fix the login")
+CODEX_FILLER = {"timestamp": TIME, "type": "response_item", "payload": {"text": "x" * 50_000}}
+CLAUDE_FILLER = {"type": "progress", "text": "x" * 50_000}
 
 
 @pytest.mark.parametrize(
@@ -32,6 +36,10 @@ PROMPT = claude_prompt("fix the login")
         ([PROMPT, claude_tool("Bash"), claude_tool_result("[Request interrupted by user for tool use]")], "stopped"),
         ([PROMPT, claude_prompt("[Request interrupted by user]")], "stopped"),
         ([PROMPT, claude_reply("All good."), {**claude_tool("Read"), "isSidechain": True}], "done"),
+        ([PROMPT, claude_error()], "cut off"),
+        ([PROMPT, claude_error(), claude_prompt("again"), claude_reply("All good.")], "done"),
+        ([PROMPT, claude_question("Blue or red?")], "asks you"),
+        ([PROMPT, claude_question("Blue or red?"), claude_tool_result("Blue")], "cut off"),
     ],
 )
 def test_claude_status(workspace, records, status):
@@ -72,15 +80,14 @@ def test_claude_details(workspace):
 
 
 def test_codex_details_in_a_file_larger_than_the_ends_that_are_read(workspace):
-    filler = {"timestamp": TIME, "type": "response_item", "payload": {"text": "x" * 50_000}}
     usage = {"last_token_usage": {"input_tokens": 300_000, "cached_input_tokens": 299_000}}
     workspace.codex(
         ID,
         started(),
         codex_prompt("first"),
-        *[filler] * 15,
+        *[CODEX_FILLER] * 15,
         compacted("we chose sqlite", "2026-01-02T05:00:00.000Z"),
-        *[filler] * 25,
+        *[CODEX_FILLER] * 25,
         event("token_count", info=usage),
         completed(),
     )
@@ -115,3 +122,60 @@ def test_damaged_lines_are_ignored(workspace):
     with path.open("a") as file:
         file.write('{"type":"event_msg","payload":null}\n[]\n{"type":"event_msg","payl')
     assert workspace.rows()[ID]["status"] == "done"
+
+
+@pytest.mark.parametrize("entrypoint", ["claude-vscode", "claude-desktop"])
+def test_sessions_of_an_editor_are_not_automated(workspace, entrypoint):
+    workspace.claude(ID, PROMPT, claude_reply("Ok."), entrypoint=entrypoint)
+    assert ID in workspace.rows()
+
+
+def test_a_long_codex_turn_is_open(workspace):
+    done = [started(), codex_prompt("a"), completed()]
+    workspace.codex(ID, *done, *[CODEX_FILLER] * 6, started(2), codex_prompt("b", 2), *[CODEX_FILLER] * 80)
+    row = workspace.rows()[ID]
+    assert (row["status"], row["first_prompt"], row["last_prompt"]) == ("cut off", "a", "b")
+
+
+def test_a_very_long_turn_is_open_without_a_read_of_the_whole_file(workspace, monkeypatch):
+    from midturn.agents import base
+    from midturn.agents.codex import Codex
+
+    monkeypatch.setattr(base, "MAX_TAIL_BYTES", base.TAIL_BYTES)
+    path = workspace.codex(ID, started(), codex_prompt("a"), completed(), *[CODEX_FILLER] * 40)
+    assert Codex().scan(str(path)).status(now=0) == "working"
+
+
+def test_a_large_tool_result_at_the_end_does_not_hide_the_turn(workspace):
+    done = [PROMPT, claude_reply("Done.")]
+    workspace.claude(ID, *done, *[CLAUDE_FILLER] * 6, claude_prompt("next"), claude_tool_result("y" * 1_500_000))
+    assert workspace.rows()[ID]["status"] == "cut off"
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"type": "user", "message": "text"},
+        {"type": "user", "message": {"content": [{"type": "text", "text": None}]}},
+        {"type": "assistant", "message": {"content": [], "usage": [1]}},
+    ],
+)
+def test_claude_records_of_an_unknown_shape_are_skipped(workspace, record):
+    workspace.claude(ID, PROMPT, claude_reply("Done."), record)
+    assert workspace.rows()[ID]["status"] == "done"
+    assert ID in workspace.rows("-s", "login")
+
+
+def test_codex_records_of_an_unknown_shape_are_skipped(workspace):
+    workspace.codex(ID, started(), codex_prompt("a"), event("item_completed", item="text"), completed())
+    assert workspace.rows()[ID]["status"] == "done"
+
+
+def test_a_folder_that_cannot_be_read_is_skipped(workspace):
+    workspace.claude(ID, PROMPT, claude_reply("Ok."))
+    locked = workspace.root / "claude" / "projects" / "locked"
+    locked.mkdir(mode=0)
+    try:
+        assert ID in workspace.rows()
+    finally:
+        locked.chmod(0o700)

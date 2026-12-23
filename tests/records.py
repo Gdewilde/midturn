@@ -19,6 +19,17 @@ def claude_tool(name: str, cached_tokens: int = 0) -> dict:
     return {"type": "assistant", "message": {"stop_reason": "tool_use", "content": [call], "usage": usage}}
 
 
+def claude_error() -> dict:
+    record = claude_reply("API Error: Connection error.")
+    record["message"]["stop_reason"] = "stop_sequence"
+    return {**record, "isApiErrorMessage": True}
+
+
+def claude_question(text: str) -> dict:
+    call = {"type": "tool_use", "name": "AskUserQuestion", "input": {"questions": [{"question": text}]}}
+    return {"type": "assistant", "message": {"stop_reason": "tool_use", "content": [call]}}
+
+
 def claude_tool_result(text: str) -> dict:
     return {"type": "user", "message": {"content": [{"type": "tool_result", "content": text}]}}
 

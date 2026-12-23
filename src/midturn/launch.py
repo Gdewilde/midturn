@@ -46,7 +46,10 @@ def resume(session: Session, in_tab: bool) -> None:
 def start_fresh(session: Session, in_tab: bool) -> None:
     """Start a new session in the same folder that reads a handoff note about this one."""
     _check_folder(session)
-    note = write_handoff(session)
+    try:
+        note = write_handoff(session)
+    except OSError as error:
+        raise LaunchError(f"The handoff note cannot be written: {error}") from None
     prompt = (
         f"This continues an earlier session ({session.label[:80]}). Read the handoff note {note} first. "
         "Then tell me in 5 lines or fewer where the work stands, and ask what to do next. "
@@ -64,7 +67,12 @@ def copy(text: str) -> bool:
     """Copy text to the clipboard. Return False when there is no clipboard tool that works."""
     for command in _CLIPBOARDS:
         try:
-            if subprocess.run(command, input=text.encode(), stderr=subprocess.DEVNULL, check=False).returncode == 0:
+            if (
+                subprocess.run(
+                    command, input=text.encode("utf-8", "replace"), stderr=subprocess.DEVNULL, check=False
+                ).returncode
+                == 0
+            ):
                 return True
         except OSError:
             continue
@@ -123,11 +131,13 @@ def _launch(session: Session, command: list[str], in_tab: bool) -> None:
 
 def _replace_process(folder: str, command: list[str]) -> NoReturn:
     print(f"{command[0]} in {folder}", file=sys.stderr, flush=True)
-    os.chdir(folder)
     try:
+        os.chdir(folder)
         os.execvp(command[0], command)
     except FileNotFoundError:
         raise LaunchError(f"The command {command[0]} is not on the PATH.") from None
+    except OSError as error:
+        raise LaunchError(f"{command[0]} cannot start: {error}") from None
 
 
 def _open_tab(folder: str, line: str) -> None:

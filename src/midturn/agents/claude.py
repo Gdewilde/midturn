@@ -12,8 +12,8 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
-from midturn.agents.base import MAX_MESSAGE, MAX_REPLY, SUMMARY, TYPED, USER, Agent, Message
-from midturn.files import count_marker, read_ends
+from midturn.agents.base import MAX_MESSAGE, MAX_REPLY, SUMMARY, TYPED, USER, Agent, Message, Reader, read_session
+from midturn.files import count_marker
 from midturn.session import Session, Turn
 from midturn.text import clean_prompt, parse_time
 
@@ -23,6 +23,8 @@ _ENTRYPOINT = re.compile(r'"entrypoint":"([^"]*)"')
 _COMPACTION = b'"subtype":"compact_boundary"'
 _INTERRUPTED = "[Request interrupted by user"
 _CONTINUED = "This session is being continued from a previous conversation"
+_INTERACTIVE = ("", "cli", "claude-vscode", "claude-desktop", "claude-desktop-3p")  # the other entrypoints are scripts
+_QUESTION_TOOLS = ("AskUserQuestion", "ExitPlanMode")
 _CONTEXT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
@@ -38,7 +40,11 @@ class Claude(Agent):
         except OSError:
             return
         for folder in folders:
-            for name in os.listdir(folder):
+            try:
+                names = os.listdir(folder)
+            except OSError:
+                continue
+            for name in names:
                 if name.endswith(".jsonl"):
                     yield os.path.join(folder, name)
 
@@ -52,17 +58,13 @@ class Claude(Agent):
         return ["claude", prompt]
 
     def scan(self, path: str) -> Session | None:
-        reader = _Reader(Session(agent=self.key, id=self.session_id(path), path=path))
-        for part, lines in enumerate(read_ends(path)):
-            for line in lines:
-                reader.read(line, in_head=part == 0)
-        session = reader.finish()
+        session = read_session(lambda: _Reader(Session(self.key, self.session_id(path), path)), path).finish()
         if session and not session.automated:
             session.compactions, stamp = count_marker(path, _COMPACTION, timestamp_first=False)
             session.last_compaction = parse_time(stamp)
         return session
 
-    def messages(self, line: bytes) -> list[Message]:
+    def read_messages(self, line: bytes) -> list[Message]:
         from_user = b'"type":"user"' in line
         if not from_user and b'"type":"assistant"' not in line:
             return []
@@ -92,19 +94,16 @@ class Claude(Agent):
         return found
 
 
-class _Reader:
-    """Collects the metadata of one session, line by line."""
-
+class _Reader(Reader):
     def __init__(self, session: Session) -> None:
-        self.session = session
-        self.prompts = 0
+        super().__init__(session)
         self.entrypoint = ""
         self.custom_title = ""
 
     def finish(self) -> Session | None:
         session = self.session
         session.title = self.custom_title or session.title
-        session.automated = self.entrypoint not in ("", "cli")
+        session.automated = self.entrypoint not in _INTERACTIVE
         return session if session.cwd and (self.prompts or session.title) else None
 
     def read(self, line: str, in_head: bool) -> None:
@@ -170,14 +169,19 @@ class _Reader:
             session.last_reply = text[-MAX_REPLY:]
         turn = session.turn
         if calls := _parts(content, "tool_use"):
-            session.last_tool = calls[-1].get("name", "")
+            session.last_tool = str(calls[-1].get("name") or "")
             turn = Turn.OPEN
+            if session.last_tool in _QUESTION_TOOLS:
+                turn = Turn.ASKED
+                session.last_reply = _question(calls[-1].get("input")) or session.last_reply
+        elif record.get("isApiErrorMessage"):
+            turn = Turn.FAILED
         elif text or stop_reason == "end_turn":
             turn = Turn.ENDED if stop_reason in ("end_turn", "stop_sequence", None) else Turn.OPEN
         self._set_turn(record, turn)
 
     def _set_turn(self, record: dict[str, Any], turn: Turn) -> None:
-        self.session.turn = turn
+        self.set_turn(turn)
         self.session.updated = parse_time(record.get("timestamp")) or self.session.updated
 
 
@@ -209,6 +213,14 @@ def _texts(content: object) -> list[str]:
     if isinstance(content, str):
         return [content]
     return [part.get("text", "") for part in _parts(content, "text")]
+
+
+def _question(tool_input: object) -> str:
+    """The questions in the input of AskUserQuestion."""
+    questions = tool_input.get("questions") if isinstance(tool_input, dict) else None
+    if not isinstance(questions, list):
+        return ""
+    return "\n".join(str(part["question"]) for part in questions if isinstance(part, dict) and part.get("question"))
 
 
 def _typed_text(node: object) -> list[str]:

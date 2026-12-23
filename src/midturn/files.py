@@ -13,7 +13,7 @@ BLOCK_BYTES = 16 * 1024 * 1024
 _TIMESTAMP = re.compile(rb'"timestamp":"([^"]+)"')
 
 
-def read_ends(path: str) -> list[list[str]]:
+def read_ends(path: str, tail_bytes: int = TAIL_BYTES) -> list[list[str]]:
     """The lines of a file: one list for a small file, the head and the tail for a large one.
 
     Session files can be larger than 1 GB. The head holds the folder and the first prompt, the tail holds the status.
@@ -21,8 +21,8 @@ def read_ends(path: str) -> list[list[str]]:
     size = os.path.getsize(path)
     with open(path, "rb") as file:
         chunks = [file.read(HEAD_BYTES)]
-        if size > HEAD_BYTES + TAIL_BYTES:
-            file.seek(size - TAIL_BYTES)
+        if size > HEAD_BYTES + tail_bytes:
+            file.seek(size - tail_bytes)
             chunks.append(file.read())
         else:
             chunks[0] += file.read()

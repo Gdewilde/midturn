@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 
 import pytest
 from conftest import to_line
 from records import (
     claude_prompt,
     claude_reply,
+    claude_tool,
     codex_command,
     codex_prompt,
     codex_reply,
@@ -107,3 +110,49 @@ def test_session_files_do_not_change(both):
     both.run("-l", "-s", "zebra")
     both.run("--here", "-f", "1")
     assert [(path.read_bytes(), path.stat().st_mtime_ns) for path in files] == before
+
+
+def test_the_fresh_start_advice_names_the_right_session(both):
+    heavy = "33333333-3333-4333-8333-333333333333"
+    both.claude(heavy, claude_prompt("large"), claude_tool("Bash", cached_tokens=500_000))
+    both.env["COLUMNS"] = "250"
+    value = both.run("-l", "--big").split("midturn -f ")[1].split()[0]
+    assert both.run("--command", value).endswith(f"claude --resume {heavy}\n")
+    assert "0 sessions match" in both.run("-r", "99999999", code=1)
+    assert "from 1 to 3" in both.run("-r", "abc", code=1)
+
+
+def test_a_damaged_index_is_built_again(both):
+    assert set(both.rows("-s", "zebra")) == {CLAUDE, CODEX}
+    (both.root / "cache" / "midturn" / "index.db").write_text("damaged" * 1000)
+    assert set(both.rows("-s", "zebra")) == {CLAUDE, CODEX}
+
+
+def test_a_settings_file_with_an_error_is_not_replaced(both):
+    path = both.root / "config" / "midturn.json"
+    path.parent.mkdir()
+    path.write_text('{"paths": {"~/code/": ""},}')
+    assert "is not saved" in both.run("--set-open", "tab", code=1)
+    assert path.read_text() == '{"paths": {"~/code/": ""},}'
+    assert "write the parser" in both.run("-l")
+
+
+def test_text_from_a_session_cannot_control_the_terminal(workspace):
+    workspace.claude(CLAUDE, claude_prompt("half \ud83d nul \x00 title \x1b]0;x\x07 end"), claude_reply("ok"))
+    assert "half nul title ]0;x end" in workspace.run("-l")
+
+
+def test_a_closed_pipe_is_not_an_error(both):
+    for number in range(300):
+        both.claude(f"{number:08d}-1111-4111-8111-111111111111", claude_prompt("p" * 300), claude_reply("r" * 900))
+    command = f"'{sys.executable}' -m midturn --json -n 0 | head -1"
+    result = subprocess.run(command, shell=True, env=both.env, capture_output=True, text=True, check=False)
+    assert (result.stdout, result.stderr) == ("[\n", "")
+
+
+def test_an_agent_that_cannot_start(both):
+    (both.root / "bin" / "claude").chmod(0o644)
+    both.env["PATH"] = str(both.root / "bin")
+    error = both.run("--here", "--id", CLAUDE, code=1)
+    assert "claude cannot start" in error
+    assert "Traceback" not in error

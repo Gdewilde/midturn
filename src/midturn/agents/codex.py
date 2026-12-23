@@ -11,8 +11,8 @@ import os
 from collections.abc import Iterator
 from typing import Any
 
-from midturn.agents.base import MAX_MESSAGE, MAX_REPLY, SUMMARY, USER, Agent, Message
-from midturn.files import count_marker, read_ends
+from midturn.agents.base import MAX_MESSAGE, MAX_REPLY, SUMMARY, USER, Agent, Message, Reader, read_session
+from midturn.files import count_marker
 from midturn.session import Session, Turn
 from midturn.text import clean_prompt, parse_time
 
@@ -56,7 +56,7 @@ class Codex(Agent):
                 for line in file:
                     try:
                         record = json.loads(line)
-                        found[record["id"]] = record.get("thread_name") or ""  # the last line for an ID wins
+                        found[record["id"]] = str(record.get("thread_name") or "")  # the last line for an ID wins
                     except (ValueError, KeyError, TypeError):
                         continue
         except OSError:
@@ -64,17 +64,13 @@ class Codex(Agent):
         return found
 
     def scan(self, path: str) -> Session | None:
-        reader = _Reader(Session(agent=self.key, id=self.session_id(path), path=path))
-        for part, lines in enumerate(read_ends(path)):
-            for line in lines:
-                reader.read(line, in_head=part == 0)
-        session = reader.finish()
+        session = read_session(lambda: _Reader(Session(self.key, self.session_id(path), path)), path).finish()
         if session:
             session.compactions, stamp = count_marker(path, _COMPACTION, timestamp_first=True)
             session.last_compaction = parse_time(stamp)
         return session
 
-    def messages(self, line: bytes) -> list[Message]:
+    def read_messages(self, line: bytes) -> list[Message]:
         start = line[:_TYPE_WINDOW]
         if b'"type":"compacted"' not in start and b'_message"' not in start and b'"item_completed"' not in start:
             return []
@@ -91,12 +87,9 @@ class Codex(Agent):
         return [Message(time, role, text[:MAX_MESSAGE])]
 
 
-class _Reader:
-    """Collects the metadata of one session, line by line."""
-
+class _Reader(Reader):
     def __init__(self, session: Session) -> None:
-        self.session = session
-        self.prompts = 0
+        super().__init__(session)
         self.has_meta = False
         self.is_subagent = False
 
@@ -120,22 +113,23 @@ class _Reader:
         source = payload.get("source")
         self.is_subagent = isinstance(source, dict) or payload.get("thread_source") == "subagent"
         self.session.automated = source == "exec"
-        self.session.cwd = payload.get("cwd") or ""
-        self.session.branch = (payload.get("git") or {}).get("branch") or ""
+        self.session.cwd = str(payload.get("cwd") or "")
+        self.session.branch = str((payload.get("git") or {}).get("branch") or "")
 
     def _read_event(self, payload: dict[str, Any], time: int, in_head: bool) -> None:
         session, kind = self.session, payload.get("type")
         if kind == "token_count":
             usage = (payload.get("info") or {}).get("last_token_usage") or {}
-            session.context_tokens = usage.get("input_tokens") or session.context_tokens  # includes cached tokens
+            session.context_tokens = int(usage.get("input_tokens") or session.context_tokens)  # includes cached tokens
             return
         if kind == "task_started":
-            session.turn, session.last_tool = Turn.OPEN, ""
+            session.last_tool = ""
+            self.set_turn(Turn.OPEN)
         elif kind == "task_complete":
-            session.turn = Turn.ENDED
+            self.set_turn(Turn.ENDED)
             session.last_reply = (payload.get("last_agent_message") or session.last_reply).strip()[-MAX_REPLY:]
         elif kind == "turn_aborted":
-            session.turn = Turn.INTERRUPTED
+            self.set_turn(Turn.INTERRUPTED)
         elif kind in ("item_completed", "user_message", "agent_message"):
             # This never opens the turn again: a background command can end long after its turn.
             self._read_item(payload, in_head)

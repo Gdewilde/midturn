@@ -19,6 +19,10 @@ class Turn(str, Enum):
     OPEN = "open"
     ENDED = "ended"
     INTERRUPTED = "interrupted"
+    FAILED = "failed"
+    """The agent gave up after an error, such as a lost connection."""
+    ASKED = "asked"
+    """The agent waits in a tool that asks the user a question."""
 
 
 class Status(str, Enum):
@@ -80,6 +84,10 @@ class Session:
             return Status.ASKS if ends_with_question(self.last_reply) else Status.DONE
         if self.turn is Turn.INTERRUPTED:
             return Status.STOPPED
+        if self.turn is Turn.ASKED:
+            return Status.ASKS
+        if self.turn is Turn.FAILED:
+            return Status.CUT_OFF
         return Status.WORKING if now - self.modified < LIVE_SECONDS else Status.CUT_OFF
 
 

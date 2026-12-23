@@ -15,7 +15,7 @@ from midturn.parallel import read_files
 from midturn.session import ContextLevel, Session, Turn
 
 CACHE_FILE = CACHE_DIR / "sessions.json"
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 
 class _File(NamedTuple):
@@ -117,7 +117,7 @@ def _scan(file: _File) -> _File:
     """Read one session file. This can run in a worker process."""
     try:
         return file._replace(session=AGENTS[file.agent].scan(file.path))
-    except OSError:
+    except Exception:  # one bad file must not hide the other sessions
         return file._replace(readable=False)  # try again next time
 
 

@@ -51,9 +51,9 @@ When you press Enter, `midturn` runs the resume command of the agent itself.
 | | Status | Meaning |
 |---|---|---|
 | ● | working | The turn is open and the file changed in the last 2 minutes |
-| ◐ | cut off | The agent stopped in the middle of a turn: a crash, a closed window, a lost connection |
+| ◐ | cut off | The agent stopped in the middle of a turn: a crash, a closed window, a usage limit |
 | ■ | stopped | You interrupted the agent and did not continue |
-| ? | asks you | The agent ended its turn with a question |
+| ? | asks you | The agent ended its turn with a question, or waits in a question tool |
 | ✓ | done | The agent ended its turn |
 
 Press Tab in the picker, or run `midturn -u`, to hide the sessions that are done.
@@ -104,6 +104,7 @@ Press Ctrl-F to start a new session of the same agent in the same folder. It rea
 midturn -l -u                 # print the unfinished sessions
 midturn --agent codex -r 1    # resume the newest Codex session
 midturn --command 3           # print the resume command of number 3
+midturn -f 3f2a91bc           # fresh start of the session whose ID starts with this
 midturn --json -u | jq -r '.[] | [.status, .cwd, .title] | @tsv'
 ```
 
