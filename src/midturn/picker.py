@@ -9,9 +9,11 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import replace
 from typing import Any, NamedTuple
 
 from midturn import launch
+from midturn.ask import AskError, ask
 from midturn.config import Settings, SettingsError
 from midturn.formatting import context_advice, context_cell, context_line, progress_line, short_time
 from midturn.search import Index, open_index
@@ -21,7 +23,7 @@ from midturn.view import View
 
 PREVIEW_HEIGHT = 9
 MAX_FOLDER = 22
-HELP = "↑↓ move · Enter resume · ^F fresh start · ^T new tab · ^Y copy command · Esc quit"
+HELP = "↑↓ move · Enter resume · ^F fresh start · ^G ask Claude · ^T new tab · ^Y copy command · Esc quit"
 
 _COLORS = (curses.COLOR_GREEN, curses.COLOR_RED, curses.COLOR_MAGENTA, curses.COLOR_YELLOW, curses.COLOR_CYAN)
 _GREEN, _RED, _MAGENTA, _YELLOW, _CYAN = range(1, 6)
@@ -87,7 +89,8 @@ class Picker:
             ((curses.KEY_NPAGE,), lambda: self._move(self._list_height())),
             ((curses.KEY_HOME,), lambda: self._move(-len(self.view.rows))),
             ((curses.KEY_END,), lambda: self._move(len(self.view.rows))),
-            (("\n", "\r", curses.KEY_ENTER), lambda: self._launch(self.in_tab)),
+            (("\n", "\r", curses.KEY_ENTER), self._enter),
+            ((_control("G"),), self._ask),
             ((_control("T"),), lambda: self._launch(True)),
             ((_control("F"),), lambda: self._launch(self.in_tab, fresh=True)),
             ((_control("Y"),), self._copy),
@@ -129,6 +132,12 @@ class Picker:
             return
         self.position = self.top = 0
 
+    def _enter(self) -> None:
+        if self.selected is None and self.view.answers is None:
+            self._ask()
+        else:
+            self._launch(self.in_tab)
+
     def _launch(self, in_tab: bool, fresh: bool = False) -> None:
         session = self.selected
         if not session:
@@ -162,20 +171,55 @@ class Picker:
         self.in_tab = self.settings.open_in_tab
         self.message = f"Saved. Enter resumes in {'a new tab' if self.in_tab else 'this tab'}."
 
-    def _toggle_search(self) -> None:
+    def _open_index(self) -> Index | None:
         if self.index is None:
             try:
                 self._show_progress(0)
                 self.index = open_index(self._show_progress)
             except Exception as error:  # a broken index must not close the picker
                 self.message = f"The text search does not work: {error}"
-                return
+        return self.index
+
+    def _ask(self) -> None:
+        """Let Claude find the session that the query describes."""
+        filters = self.view.filters
+        if not filters.query.strip():
+            self.message = "Describe the session in your own words, then press Ctrl-G."
+            return
+        index = self._open_index()
+        if not index:
+            return
+        self._show_status("Asking Claude… Esc cancels.")
+        self.screen.nodelay(True)
+        try:
+            candidates = View(self.view.sessions, replace(filters, query="")).rows
+            answers = ask(filters.query, candidates, index, self._cancel_pressed)
+        except (AskError, OSError, sqlite3.Error) as error:
+            self.message = str(error)
+            return
+        finally:
+            self.screen.nodelay(False)
+        self.view = View(self.view.sessions, filters, answers=answers)
+        self.position = self.top = 0
+
+    def _cancel_pressed(self) -> bool:
+        try:
+            return self.screen.get_wch() in ("\x1b", _control("C"))
+        except curses.error:
+            return False
+
+    def _toggle_search(self) -> None:
+        if not self._open_index():
+            return
         self.view = View(self.view.sessions, self.view.filters, None if self.view.index else self.index)
         self.position = self.top = 0
 
     def _show_progress(self, percent: int) -> None:
+        self._show_status(f"Reading the conversations: {percent}%")
+
+    def _show_status(self, text: str) -> None:
         height, width = self.screen.getmaxyx()
-        self._put(height - 1, 1, f"Reading the conversations: {percent}%".ljust(width - 2), curses.A_BOLD)
+        self._put(height - 1, 1, text.ljust(width - 2), curses.A_BOLD)
         self.screen.refresh()
 
     # ------------------------------------------------------------ drawing
@@ -241,7 +285,7 @@ class Picker:
 
     def _draw_header(self, width: int, now: float) -> None:
         filters, rows = self.view.filters, self.view.rows
-        self._put(0, 1, "≈" if self.view.index else ">", curses.A_BOLD)
+        self._put(0, 1, "*" if self.view.answers is not None else "≈" if self.view.index else ">", curses.A_BOLD)
         self._put(0, 3, filters.query + "▏", curses.A_BOLD)
         unfinished = sum(session.status(now).unfinished for session in rows)
         flags = " · ".join(
@@ -310,8 +354,12 @@ class Picker:
         self._put(y, 0, "─" * (width - 1), curses.A_DIM)
         session = self.selected
         if not session:
-            hint = "" if self.view.index else " Ctrl-S searches inside the conversations."
-            self._put(y + 1, 1, "No sessions match." + hint, curses.A_DIM)
+            self._put(y + 1, 1, "No sessions match.", curses.A_DIM)
+            if not self.view.index:
+                self._put(y + 2, 1, "Ctrl-S searches inside the conversations.", curses.A_DIM)
+            if self.view.answers is None and self.view.filters.query.strip():
+                hint = "Enter asks Claude to find the session that you describe. It sends session text to Claude."
+                self._put(y + 3, 1, hint, curses.A_BOLD)
             return
         status = session.status(now)
         gone = "" if os.path.isdir(session.cwd) else "   (folder gone, cannot resume)"
@@ -339,7 +387,9 @@ class Picker:
                 context,
             ]
         progress = progress_line(session, status)
+        why = self.view.why(session)
         return [
+            *([(f"match: {why}", self._color(_YELLOW))] if why else []),
             (f"first: {session.first_prompt or '-'}", curses.A_DIM),
             (f"you:   {session.last_prompt or '-'}", 0),
             ("" if progress.startswith("you:") else progress, 0),

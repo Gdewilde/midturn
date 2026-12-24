@@ -6,9 +6,11 @@ import argparse
 import os
 import sqlite3
 import sys
+from dataclasses import replace
 
 from midturn import __version__, launch
 from midturn.agents import AGENTS
+from midturn.ask import AskError, ask
 from midturn.config import Settings, SettingsError
 from midturn.listing import print_json, print_list, print_stats
 from midturn.search import INDEX_FILE, open_index
@@ -39,7 +41,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"midturn {__version__}")
 
     which = parser.add_argument_group("which sessions")
-    which.add_argument("-s", "--search", action="store_true", help="search the words inside the conversations")
+    how = which.add_mutually_exclusive_group()
+    how.add_argument("-s", "--search", action="store_true", help="search the words inside the conversations")
+    how.add_argument(
+        "--ask", action="store_true", help="describe the session in your own words (sends session text to Claude)"
+    )
     which.add_argument("-u", "--unfinished", action="store_true", help="only sessions that are not finished")
     which.add_argument("--agent", choices=list(AGENTS), help="only sessions of this agent")
     which.add_argument("--big", action="store_true", help="only sessions with a big context, largest first")
@@ -82,7 +88,7 @@ def main(arguments: list[str] | None = None) -> int:
         code = _run(options)
         sys.stdout.flush()
         return code
-    except (launch.LaunchError, SettingsError) as error:
+    except (launch.LaunchError, SettingsError, AskError) as error:
         return _fail(str(error))
     except sqlite3.Error as error:
         return _fail(f"The text search does not work: {error}. The index is {INDEX_FILE}.")
@@ -115,9 +121,17 @@ def _run(options: argparse.Namespace) -> int:
         launch.resume(_with_id(sessions, options.id), in_tab)
         return 0
 
-    index = open_index(_print_progress) if options.search else None
+    if options.ask and not options.words:
+        return _fail('Describe the session, for example: midturn --ask "the session about invoices"')
+    index = open_index(_print_progress) if options.search or options.ask else None
     filters = Filters(" ".join(options.words), options.unfinished, options.automated, options.big)
-    view = View(sessions, filters, index)
+    if options.ask and index:
+        candidates = View(sessions, replace(filters, query="")).rows
+        if sys.stderr.isatty():
+            print("Asking Claude…", file=sys.stderr)
+        view = View(sessions, filters, answers=ask(filters.query, candidates, index))
+    else:
+        view = View(sessions, filters, index)
 
     numbers = (options.command, options.resume, options.fresh)
     prints = options.list or options.json or any(number is not None for number in numbers)

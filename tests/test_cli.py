@@ -156,3 +156,37 @@ def test_an_agent_that_cannot_start(both):
     error = both.run("--here", "--id", CLAUDE, code=1)
     assert "claude cannot start" in error
     assert "Traceback" not in error
+
+
+def fake_claude(both, reply: str) -> None:
+    """A claude command that stores its input and gives this reply."""
+    program = both.root / "bin" / "claude"
+    program.write_text(f"#!/bin/sh\ncat > '{both.root}/asked'\ncat <<'END'\n{reply}\nEND\n")
+
+
+def test_ask(both):
+    fake_claude(both, '```json\n[{"n": 2, "why": "about it"}, {"n": 99}, {"n": 2}, 5]\n```')
+    rows = both.rows("--ask", "the zebra one")
+    asked = json.loads((both.root / "asked").read_text())
+    assert asked["request"] == "the zebra one"
+    assert len(asked["sessions"]) == 2
+    assert [row["why"] for row in rows.values()] == ["about it"]
+    assert next(iter(rows.values()))["first_prompt"] == asked["sessions"][1]["first"]
+    assert "about it" in both.run("-l", "--ask", "the zebra one")
+
+
+def test_ask_sends_a_large_input(both):
+    fake_claude(both, "[]")
+    for number in range(300):
+        both.claude(f"{number:08d}-1111-4111-8111-111111111111", claude_prompt("p" * 300), claude_reply("r"))
+    assert both.rows("--ask", "zebra") == {}
+    assert (both.root / "asked").stat().st_size > 65536
+    json.loads((both.root / "asked").read_text())
+
+
+def test_ask_errors(both):
+    assert "Describe the session" in both.run("--ask", code=1)
+    fake_claude(both, "Sorry.")
+    assert "cannot read" in both.run("--json", "--ask", "zebra", code=1)
+    (both.root / "bin" / "claude").write_text("#!/bin/sh\necho 'Please log in' >&2\nexit 1\n")
+    assert "Please log in" in both.run("--json", "--ask", "zebra", code=1)

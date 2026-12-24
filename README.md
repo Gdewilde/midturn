@@ -69,6 +69,18 @@ midturn -s rate limit api key
 The best match is first, and not every word must match. The search covers your prompts, the replies and the compaction
 summaries. The first search reads all your sessions, so it can take some minutes. Later searches read only new messages.
 
+## Ask in your own words
+
+You can also describe the session. Type a sentence and press Ctrl-G, or press Enter when the list is empty:
+
+```sh
+midturn --ask "the session where we analyzed all fintech meetings of this year"
+```
+
+`midturn` searches the conversations, then Claude Haiku selects the sessions that fit and says why. This takes some
+seconds and needs the `claude` command. It uses your own Claude account and sends session text to it: see
+[Privacy](#privacy).
+
 ## Fresh start
 
 A long session fills its context with old work. The list shows the context size of each session: yellow from 200k tokens,
@@ -90,6 +102,7 @@ Press Ctrl-F to start a new session of the same agent in the same folder. It rea
 | Enter | Resume the session |
 | Tab | Show only sessions that are not finished |
 | Ctrl-S | Search inside the conversations |
+| Ctrl-G | Ask Claude to find the session that you describe |
 | Ctrl-F | Fresh start with a handoff note |
 | Ctrl-X | Show only sessions with a big context |
 | Ctrl-A | Show automated runs (`claude -p`, `codex exec`) |
@@ -126,7 +139,11 @@ midturn --json -u | jq -r '.[] | [.status, .cwd, .title] | @tsv'
 
 ## Privacy
 
-`midturn` makes no network requests, and it never writes to the session files. It keeps a cache, the search index and the
+`midturn` never writes to the session files, and it makes no network requests itself. Only when you ask (Ctrl-G, Enter on
+an empty list, or `--ask`), it runs `claude -p`. That sends your request and the folders, titles, prompts and short
+excerpts of up to 300 sessions to Claude, Codex sessions included. Claude gets no tools for this.
+
+`midturn` keeps a cache, the search index and the
 handoff notes in `~/.cache/midturn`. They contain text from your conversations, and only your user account can read them.
 You can delete the folder at any time.
 
