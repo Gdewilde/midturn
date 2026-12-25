@@ -119,6 +119,30 @@ def test_search_in_conversations(open_picker):
     assert terminal.exit_code() == 0
 
 
+def test_enter_on_an_empty_list_asks_claude(busy, open_picker):
+    program = busy.root / "bin" / "claude"
+    program.write_text("""#!/bin/sh\ncat > /dev/null\necho '[{"n": 1, "why": "the right animal"}]'\n""")
+    terminal = open_picker("the", "animal", "42", "one")
+    terminal.wait_for("Enter asks Claude")
+    terminal.press("\r")
+    terminal.wait_for("the right animal")
+    terminal.press("\r")
+    terminal.wait_for(f"codex|{busy.project}|resume|{IDS[42]}")
+    assert terminal.exit_code() == 0
+
+
+def test_escape_cancels_the_question(busy, open_picker):
+    (busy.root / "bin" / "claude").write_text("#!/bin/sh\nexec sleep 60\n")
+    terminal = open_picker("the", "animal")
+    terminal.wait_for("Enter asks Claude")
+    terminal.press("\x07")
+    terminal.wait_for("Esc cancels")
+    terminal.press("\x1b")
+    terminal.wait_for("Cancelled")
+    terminal.press("\x03")
+    assert terminal.exit_code() == 0
+
+
 def test_escape_closes(open_picker):
     terminal = open_picker()
     terminal.wait_for("60 shown")

@@ -71,7 +71,7 @@ def _details(view: View, session: Session, status: Status, room: int) -> list[st
     if hit and view.index:
         excerpts = view.index.excerpts(view.filters.query, hit, max(60, room - 18))
         return [f"{time.strftime('%d %b', time.localtime(m.time))} {m.role}: {m.text}" for m in excerpts[:2]]
-    lines = []
+    lines = [view.why(session)]
     if status.unfinished:
         lines.append("  ·  ".join(part for part in (session.branch, progress_line(session, status)) if part))
     if session.context_level is ContextLevel.HEAVY:
@@ -86,6 +86,8 @@ def print_json(view: View, limit: int) -> None:
         row = {**asdict(session), "status": session.status(now).value}
         if hit := view.hits.get(session.path):
             row["match"] = {"score": hit.score, "messages": hit.message_count, "words": hit.matched}
+        if why := view.why(session):
+            row["why"] = why
         rows.append(row)
     json.dump(rows, sys.stdout, indent=1)
     print()
